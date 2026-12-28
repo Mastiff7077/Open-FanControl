@@ -87,6 +87,17 @@ curve = 45=25, 60=50, 80=100
 enabled = 0
 ```
 
+## Community
+
+Join the Open Fan Control community on Fluxer for support, bug reports and
+feature ideas:
+
+<p align="center">
+  <a href="https://fluxer.gg/GcM1Fnvs"><img src="https://img.shields.io/badge/Chat-Fluxer-5865F2" alt="Fluxer community"></a>
+</p>
+
+**Invite:** https://fluxer.gg/GcM1Fnvs (never expires)
+
 ## Notes
 
 - The protocol was reverse-engineered from Gigabyte's SIV DLLs; no original
