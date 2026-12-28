@@ -1,0 +1,10 @@
+[package]
+name = "gigafan-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Command line tool for ITE IT8792 SmartFan curves"
+license = "GPL-2.0-or-later"
+
+[dependencies]
+h2ram = { path = "../h2ram" }
+libc = "0.2"

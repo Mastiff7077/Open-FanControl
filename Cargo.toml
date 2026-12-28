@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/h2ram",
+    "crates/h2ram/testprobe",
+    "crates/gigafand",
+    "crates/gigafan-cli",
+    "crates/gigafan-gui",
+]

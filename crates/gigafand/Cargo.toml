@@ -1,0 +1,10 @@
+[package]
+name = "gigafand"
+version = "0.1.0"
+edition = "2021"
+description = "SmartFan curve daemon for ITE IT8792 via H2RAM"
+license = "GPL-2.0-or-later"
+
+[dependencies]
+h2ram = { path = "../h2ram" }
+libc = "0.2"

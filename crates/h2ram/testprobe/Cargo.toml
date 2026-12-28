@@ -1,0 +1,8 @@
+[package]
+name = "h2ram-test"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[dependencies]
+h2ram = { path = ".." }

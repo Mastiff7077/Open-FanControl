@@ -1,0 +1,9 @@
+[package]
+name = "h2ram"
+version = "0.1.0"
+edition = "2021"
+description = "ITE H2RAM / SmartFan protocol library for Gigabyte AMD boards"
+license = "GPL-2.0-or-later"
+
+[dependencies]
+libc = "0.2"
