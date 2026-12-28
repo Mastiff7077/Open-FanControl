@@ -41,18 +41,36 @@ with a tinker-friendly UI.
 ## Build
 
 ```bash
+# Rust components
 cargo build --release
-# kernel module
-make -C kernel
+
+# kernel module (needs linux-headers for the running kernel)
+cd kernel
+make
 ```
 
-## Install (sketch — see docs for the full walkthrough)
+On CachyOS/Arch install headers first: `sudo pacman -S linux-headers`.
+If your kernel is built with Clang/LLVM (CachyOS default), use:
+
+```bash
+make LLVM=1 -C /lib/modules/$(uname -r)/build M=$PWD modules
+```
+
+### Install
 
 ```bash
 sudo cp kernel/h2ram.ko /usr/local/lib/modules/
-sudo cp target/release/{gigafand,gigafan-cli,gigafan-gui} /usr/local/bin/
-# systemd units: h2ram.service (loads the module), gigafand.service (daemon)
+sudo cp target/release/gigafand target/release/gigafan-cli /usr/local/bin/
+
+# load module at boot + set the bridge registers
+echo "h2ram" | sudo tee /etc/modules-load.d/h2ram.conf
+
+# run the daemon as a system service
+sudo systemd-run --unit=gigafand --collect /usr/local/bin/gigafand /etc/gigafan.conf
 ```
+
+The module enables the H2RAM bridge on load and restores the original PCI
+registers on unload — nothing persists in firmware.
 
 `/etc/gigafan.conf`:
 
