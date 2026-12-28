@@ -23,6 +23,7 @@ use std::os::unix::io::AsRawFd;
 pub mod profile;
 pub mod hwmon;
 pub mod auto;
+pub mod history;
 
 pub const DEV_PATH: &str = "/dev/h2ram";
 

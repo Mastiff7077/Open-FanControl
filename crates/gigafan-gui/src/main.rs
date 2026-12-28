@@ -12,6 +12,9 @@ use h2ram::*;
 use std::collections::HashMap;
 use std::fs;
 
+mod theme;
+use theme::Theme;
+
 const CONF: &str = "/etc/gigafan.conf";
 const NAMES_FILE: &str = "/etc/gigafan/names.conf";
 const MAX_PROFILES: usize = 5;
@@ -55,6 +58,7 @@ struct State {
     temp_src: String,
     temp_path: String,
     auto_mode: bool,
+    theme: Theme,
 }
 
 impl State {
@@ -332,17 +336,17 @@ struct App {
     show_channel_panel: bool,
     channel_rpms: HashMap<String, Option<u32>>,
     last_rpm_scan: std::time::Instant,
+    tab: u8,
+    window_secs: u64,
+    series_vis: [bool; 4],
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(26, 27, 38);
-        visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(192, 202, 245);
-        visuals.panel_fill = egui::Color32::from_rgb(26, 27, 38);
-        visuals.window_fill = egui::Color32::from_rgb(36, 37, 58);
-        visuals.selection.bg_fill = egui::Color32::from_rgb(122, 162, 247);
-        cc.egui_ctx.set_visuals(visuals);
+        let theme = Theme::load();
+        // apply the saved theme right at startup (otherwise the GUI shows
+        // egui's default dark visuals until a theme control is touched)
+        theme.apply(&cc.egui_ctx);
 
         let mut s = State {
             points: State::load_conf(),
@@ -358,6 +362,7 @@ impl App {
             temp_src: String::new(),
             temp_path: String::new(),
             auto_mode: State::load_auto(),
+            theme,
         };
         let sources = hwmon::temp_sources();
         if let Some((label, path)) = sources.first() {
@@ -382,6 +387,155 @@ impl App {
             show_channel_panel: false,
             channel_rpms: HashMap::new(),
             last_rpm_scan: std::time::Instant::now(),
+            tab: 0,
+            window_secs: 3600,
+            series_vis: [true, true, true, true],
+        }
+    }
+
+
+    /// SpeedFan-style temperature history chart (reads /var/lib/gigafan/history.jsonl)
+    fn temp_history_ui(&mut self, ui: &mut egui::Ui) {
+        let all = h2ram::history::load(h2ram::history::HISTORY_PATH);
+        if all.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.label("Noch keine Temperaturdaten — der Daemon schreibt alle 3 s.");
+            });
+            return;
+        }
+
+        // time window selector (last sample minus window)
+        ui.horizontal(|ui| {
+            ui.label("Zeitfenster:");
+            for (label, secs) in [("1 h", 3600u64), ("3 h", 10800), ("6 h", 21600), ("12 h", 43200), ("24 h", 86400)] {
+                let sel = self.window_secs == secs;
+                if ui.selectable_label(sel, label).clicked() {
+                    self.window_secs = secs;
+                }
+            }
+        });
+
+        let last_t = all.last().unwrap().t;
+        let samples: Vec<h2ram::history::Sample> = all
+            .into_iter()
+            .filter(|s| s.t + self.window_secs >= last_t)
+            .collect();
+        if samples.len() < 2 {
+            ui.label("Zu wenig Daten im gewählten Zeitfenster.");
+            return;
+        }
+
+        // series legend (click to toggle)
+        let mut toggled: Option<usize> = None;
+        ui.horizontal(|ui| {
+            let labels = ["CPU", "GPU", "Board", "NVMe"];
+            let cols = [
+                egui::Color32::from_rgb(242, 84, 91),
+                egui::Color32::from_rgb(158, 206, 106),
+                egui::Color32::from_rgb(125, 211, 252),
+                egui::Color32::from_rgb(224, 175, 104),
+            ];
+            let cur = [samples.last().unwrap().cpu, samples.last().unwrap().gpu,
+                       samples.last().unwrap().board, samples.last().unwrap().nvme];
+            for i in 0..4 {
+                let vis = self.series_vis[i];
+                let txt = format!("{}  {:.0} °C", labels[i], cur[i]);
+                let mut rt = egui::RichText::new(txt).size(12.0);
+                if vis { rt = rt.strong(); }
+                if ui.selectable_label(vis, rt).clicked() {
+                    toggled = Some(i);
+                }
+            }
+        });
+        if let Some(i) = toggled {
+            self.series_vis[i] = !self.series_vis[i];
+        }
+
+        let (tmin, tmax) = (samples.first().unwrap().t as f64, samples.last().unwrap().t as f64);
+        let mut vmin = f32::MAX;
+        let mut vmax = f32::MIN;
+        let series: [(&str, fn(&h2ram::history::Sample) -> f32, egui::Color32); 4] = [
+            ("CPU", |s| s.cpu, egui::Color32::from_rgb(242, 84, 91)),
+            ("GPU", |s| s.gpu, egui::Color32::from_rgb(158, 206, 106)),
+            ("Board", |s| s.board, egui::Color32::from_rgb(125, 211, 252)),
+            ("NVMe", |s| s.nvme, egui::Color32::from_rgb(224, 175, 104)),
+        ];
+        for (i, (_, get, _)) in series.iter().enumerate() {
+            if !self.series_vis[i] { continue; }
+            for s in &samples {
+                let v = get(s);
+                if v > 1.0 { vmin = vmin.min(v); vmax = vmax.max(v); }
+            }
+        }
+        if vmin == f32::MAX {
+            vmin = 0.0;
+            vmax = 100.0;
+        }
+        vmin = (vmin - 5.0).max(0.0);
+        vmax = vmax + 5.0;
+
+        let (rect, _resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), ui.available_height() - 6.0),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter_at(rect);
+        let bg = if self.state.theme.dark {
+            egui::Color32::from_rgb(26, 27, 38)
+        } else {
+            egui::Color32::from_rgb(248, 249, 252)
+        };
+        painter.rect_filled(rect, 6.0, bg);
+        let plot = rect.shrink2(egui::vec2(46.0, 18.0));
+
+        let x_of = |t: f64| -> f32 {
+            let span = (tmax - tmin).max(1.0);
+            plot.left() + ((t - tmin) / span) as f32 * plot.width()
+        };
+        let y_of = |v: f32| -> f32 {
+            plot.bottom() - ((v - vmin) / (vmax - vmin)) as f32 * plot.height()
+        };
+
+        // grid + label colours follow the theme
+        let (grid_col, label_col) = if self.state.theme.dark {
+            (
+                egui::Color32::from_rgb(46, 48, 66),
+                egui::Color32::from_rgb(120, 124, 150),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(214, 218, 230),
+                egui::Color32::from_rgb(90, 96, 120),
+            )
+        };
+
+        // horizontal grid + labels every 10 °C
+        let mut g = (vmin / 10.0).ceil() * 10.0;
+        while g < vmax {
+            let y = y_of(g);
+            painter.line_segment(
+                [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+                egui::Stroke::new(1.0, grid_col),
+            );
+            painter.text(
+                egui::pos2(plot.left() - 6.0, y),
+                egui::Align2::RIGHT_CENTER,
+                format!("{:.0}°", g),
+                egui::FontId::proportional(11.0),
+                label_col,
+            );
+            g += 10.0;
+        }
+
+        for (i, (_, get, col)) in series.iter().enumerate() {
+            if !self.series_vis[i] { continue; }
+            let pts: Vec<egui::Pos2> = samples
+                .iter()
+                .filter(|s| get(s) > 1.0)
+                .map(|s| egui::pos2(x_of(s.t as f64), y_of(get(s))))
+                .collect();
+            if pts.len() > 1 {
+                painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, *col)));
+            }
         }
     }
 
@@ -475,6 +629,105 @@ impl eframe::App for App {
             self.scan_channels();
         }
 
+        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for (i, label) in ["Kurve", "Temperaturen", "Theme"].iter().enumerate() {
+                    let selected = self.tab as usize == i;
+                    let (ar, ag, ab) = self.state.theme.accent_rgb();
+                    let on_accent = {
+                        let lum = 0.299 * ar as f32 + 0.587 * ag as f32 + 0.114 * ab as f32;
+                        if lum > 140.0 {
+                            egui::Color32::from_rgb(16, 18, 22)
+                        } else {
+                            egui::Color32::from_rgb(245, 247, 252)
+                        }
+                    };
+                    let text_col = if selected {
+                        on_accent
+                    } else {
+                        egui::Color32::from_rgb(245, 247, 252) // always white when inactive
+                    };
+                    let text = egui::RichText::new(*label).strong().size(16.0).color(text_col);
+                    let btn = egui::Button::new(text)
+                        .fill(if selected {
+                            egui::Color32::from_rgb(ar, ag, ab)
+                        } else {
+                            egui::Color32::from_rgb(27, 30, 38)
+                        })
+                        .rounding(egui::Rounding::same(10.0));
+                    if ui.add(btn).clicked() {
+                        self.tab = i as u8;
+                    }
+                }
+            });
+        });
+
+        if self.tab == 2 {
+            let mut changed = false;
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Theme");
+                ui.add_space(8.0);
+
+                ui.label("Akzentfarbe (Material 3)");
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (name, (r, g, b))) in theme::ACCENTS.iter().enumerate() {
+                        let sel = self.state.theme.accent == i;
+                        let btn = egui::Button::new(
+                            egui::RichText::new(*name).color(egui::Color32::from_rgb(*r, *g, *b)),
+                        )
+                        .fill(if sel {
+                            egui::Color32::from_rgba_unmultiplied(*r, *g, *b, 60)
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        });
+                        if ui.add(btn).clicked() {
+                            self.state.theme.accent = i;
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+
+                ui.label("Barrierefreiheit");
+                if ui
+                    .checkbox(&mut self.state.theme.a11y, "Modus für Sehbehinderte (größere Schrift, stärkere Konturen)")
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.add_space(12.0);
+
+                ui.label("Schriftgröße der Achsen & Punkt-Labels");
+                if ui
+                    .add(egui::Slider::new(&mut self.state.theme.label_size, 8.0..=32.0).step_by(1.0).suffix(" px"))
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.add_space(16.0);
+
+                if ui.button("Theme speichern").clicked() {
+                    self.state.theme.save();
+                    self.state.theme.apply(ctx);
+                    self.state.status = "Theme gespeichert".into();
+                }
+            });
+            if changed {
+                self.state.theme.apply(ctx);
+                ctx.request_repaint();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            return;
+        }
+
+        if self.tab == 1 {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                self.temp_history_ui(ui);
+            });
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+            return;
+        }
+
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("GigaFan");
@@ -488,15 +741,17 @@ impl eframe::App for App {
                     }
                     let before = self.state.auto_mode;
                     let label = if self.state.auto_mode { "● AUTO an" } else { "○ Auto aus" };
+                    let (acr, acg, acb) = self.state.theme.auto_curve_rgb();
+                    let auto_bg = egui::Color32::from_rgb(acr, acg, acb);
                     let btn = egui::Button::new(
                         egui::RichText::new(label).strong().color(if self.state.auto_mode {
-                            egui::Color32::from_rgb(26, 27, 38)
+                            egui::Color32::from_rgb(16, 18, 22)
                         } else {
                             egui::Color32::from_rgb(192, 202, 245)
                         }),
                     )
                     .fill(if self.state.auto_mode {
-                        egui::Color32::from_rgb(158, 206, 106)
+                        auto_bg
                     } else {
                         egui::Color32::from_rgb(59, 63, 92)
                     });
@@ -732,17 +987,41 @@ impl eframe::App for App {
             let resp = ui.allocate_rect(plot, egui::Sense::click_and_drag());
             let painter = ui.painter_at(plot);
 
-            // grid
+            // grid + axis labels
             let grid_col = egui::Color32::from_rgb(42, 45, 69);
+            let axis_col = egui::Color32::from_rgb(150, 158, 190);
+            let axis_font = egui::FontId::proportional(self.state.theme.label_size);
+            // leave room for the tick labels: bottom strip (temp) and a left
+            // margin (percent) so labels never sit on top of the curve
+            let label_h = self.state.theme.label_size * 1.4;
+            let tick_rect = egui::Rect::from_min_max(
+                egui::pos2(plot.left(), plot.bottom().max(rect.top())),
+                egui::pos2(plot.right(), plot.bottom() + label_h),
+            );
+            let painter_all = ui.painter_at(rect);
+            // x axis (°C) below the plot, one tick per 10 °C
             for t in (0..=90).step_by(10) {
                 let x = tx(t as f64, &plot);
                 painter.line_segment([egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())], egui::Stroke::new(1.0, grid_col));
-                painter.text(egui::pos2(x + 2.0, plot.bottom() + 4.0), egui::Align2::LEFT_TOP, format!("{}°", t), egui::FontId::proportional(11.0), egui::Color32::from_rgb(86, 95, 137));
+                painter_all.text(
+                    egui::pos2(x, tick_rect.top() + 3.0),
+                    egui::Align2::CENTER_TOP,
+                    format!("{}°", t),
+                    axis_font.clone(),
+                    axis_col,
+                );
             }
+            // y axis (%) on the right side of the plot, inside
             for d in (0..=100).step_by(20) {
                 let y = ty(d as f64, &plot);
                 painter.line_segment([egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)], egui::Stroke::new(1.0, grid_col));
-                painter.text(egui::pos2(plot.left() + 2.0, y), egui::Align2::LEFT_BOTTOM, format!("{}%", d), egui::FontId::proportional(11.0), egui::Color32::from_rgb(86, 95, 137));
+                painter_all.text(
+                    egui::pos2(plot.right() - 4.0, y),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{}%", d),
+                    axis_font.clone(),
+                    axis_col,
+                );
             }
 
     // curve (staircase like FanControl)
@@ -751,20 +1030,24 @@ impl eframe::App for App {
     let auto_active = self.state.auto_mode;
     let auto_state = if auto_active { State::load_auto_state() } else { None };
 
-    // when auto is on, draw the ACTIVE preset curve as the real (green) curve
-    // and the user's own curve as faded reference
-    let line_col = if auto_active {
-        egui::Color32::from_rgb(158, 206, 106) // green = active (auto preset)
-    } else {
-        egui::Color32::from_rgb(122, 162, 247) // blue = user curve
-    };
+    // Curve colour follows the accent colour: whatever the user picked in
+    // the Theme tab is what the user curve shows.
+    let (ar, ag, ab) = self.state.theme.accent_rgb();
+    let accent_col = egui::Color32::from_rgb(ar, ag, ab);
+    let user_col = accent_col;
+    // The auto preset curve always contrasts with the accent (green by
+    // default, yellow when the accent is green itself).
+    let (cr, cg, cb) = self.state.theme.auto_curve_rgb();
+    let auto_col = egui::Color32::from_rgb(cr, cg, cb);
+    let line_col = if auto_active { auto_col } else { user_col };
     let auto_preset_idx: Option<usize> = auto_state.as_ref().and_then(|(preset, _)| {
         h2ram::auto::PRESET_NAMES.iter().position(|n| n == preset)
     });
 
     if let Some(idx) = auto_preset_idx {
-        // user curve faded behind
-        draw_staircase(&painter, &plot, &sp, egui::Color32::from_rgba_premultiplied(122, 162, 247, 80), false);
+        // user curve faded behind (in a dimmed accent colour)
+        let faded = egui::Color32::from_rgba_unmultiplied(ar, ag, ab, 60);
+        draw_staircase(&painter, &plot, &sp, faded, false);
         let pc: Vec<CurvePoint> = h2ram::auto::preset_curve(idx)
             .iter()
             .map(|(t, d)| CurvePoint { temp: *t, duty: *d })
@@ -774,19 +1057,56 @@ impl eframe::App for App {
         draw_staircase(&painter, &plot, &sp, line_col, true);
     }
 
-            // points
+            // points: dot + label. Labels go to the right of the dot; if the
+            // text would run past the plot edge it wraps below the previous
+            // line (stacked instead of clipped off-screen).
             let pt_col = egui::Color32::from_rgb(187, 154, 247);
+            let font = egui::FontId::proportional(self.state.theme.label_size);
+            let row_h = self.state.theme.label_size * 1.25;
+            // occupied boxes: labels already drawn (to avoid overlaps)
+            let mut placed: Vec<egui::Rect> = Vec::new();
             for p in sp.iter() {
                 let pos = egui::pos2(tx(p.temp, &plot), ty(p.duty, &plot));
                 painter.circle_filled(pos, 6.0, pt_col);
                 painter.circle_stroke(pos, 6.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(26, 27, 38)));
-                // label: "temp°C -> duty%"
-                painter.text(
-                    egui::pos2(pos.x + 8.0, pos.y + 4.0),
-                    egui::Align2::LEFT_CENTER,
-                    format!("{:.0}°C · {:.0}%", p.temp, p.duty),
-                    egui::FontId::proportional(11.0),
-                    egui::Color32::from_rgb(187, 154, 247),
+
+                let txt = format!("{:.0}°C · {:.0}%", p.temp, p.duty);
+                // measure so we can decide where it fits
+                let galley = painter.layout_no_wrap(txt.clone(), font.clone(), pt_col);
+                let mut anchor = egui::pos2(pos.x + 10.0, pos.y + 4.0);
+                let mut lr = egui::Rect::from_min_size(
+                    egui::pos2(anchor.x, anchor.y - galley.size().y / 2.0),
+                    galley.size(),
+                );
+                // 1) if it would leave the plot to the right → move left of the dot
+                if lr.max.x > plot.right() {
+                    anchor.x = pos.x - 10.0;
+                    lr = egui::Rect::from_min_size(
+                        egui::pos2(anchor.x - galley.size().x, anchor.y - galley.size().y / 2.0),
+                        galley.size(),
+                    );
+                }
+                // 2) if it still hits the right edge or overlaps a previous
+                //    label → stack lines below (wrap to the next line)
+                let mut guard = 0;
+                while (lr.max.x > plot.right() || placed.iter().any(|r| r.intersects(lr)))
+                    && guard < 40
+                {
+                    anchor.y += row_h;
+                    lr = egui::Rect::from_min_size(
+                        egui::pos2(anchor.x - if anchor.x < pos.x { galley.size().x } else { 0.0 }, anchor.y - galley.size().y / 2.0),
+                        galley.size(),
+                    );
+                    guard += 1;
+                }
+                placed.push(lr);
+                painter.galley(
+                    egui::pos2(
+                        if anchor.x < pos.x { anchor.x - galley.size().x } else { anchor.x },
+                        anchor.y - galley.size().y / 2.0,
+                    ),
+                    galley,
+                    pt_col,
                 );
             }
 

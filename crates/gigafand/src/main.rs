@@ -28,6 +28,49 @@ fn read_cpu_temp() -> Option<f64> {
     None
 }
 
+/// Map of (chip name → temperature inputs in °C): used for the history sample.
+fn read_all_temps() -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir("/sys/class/hwmon") else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = fs::read_to_string(p.join("name")).unwrap_or_default().trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        for i in 1..=6 {
+            let f = p.join(format!("temp{}_input", i));
+            if let Ok(v) = fs::read_to_string(&f) {
+                if let Ok(m) = v.trim().parse::<f64>() {
+                    out.push((format!("{}:{}", name, i), m / 1000.0));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Build a history sample: cpu = k10temp Tctl, gpu = amdgpu temp1,
+/// board = it8686 temp1, nvme = first nvme Composite.
+fn take_sample() -> h2ram::history::Sample {
+    let temps = read_all_temps();
+    let pick = |chip: &str, idx: u32, default: f32| -> f32 {
+        let key = format!("{}:{}", chip, idx);
+        temps.iter().find(|(k, _)| k == &key).map(|(_, v)| *v as f32).unwrap_or(default)
+    };
+    let cpu = temps.iter().find(|(k, _)| k.starts_with("k10temp:")).map(|(_, v)| *v as f32).unwrap_or(0.0);
+    h2ram::history::Sample {
+        t: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        cpu,
+        gpu: pick("amdgpu", 1, 0.0),
+        board: pick("it8686_3108090b", 1, 0.0),
+        nvme: pick("nvme", 1, 0.0),
+    }
+}
+
 /// Read the `[auto]` section of the config: returns Some(true) when auto-mode
 /// is enabled. Format:  [auto]\nenabled = 1
 fn auto_enabled(path: &str) -> bool {
@@ -402,6 +445,14 @@ fn main() {
                         println!("profile '{}' loaded for fan{}", name, fan);
                     }
                 }
+            }
+        }
+
+        // temperature history for the GUI charts (SpeedFan-style)
+        {
+            let s = take_sample();
+            if let Err(e) = h2ram::history::append(h2ram::history::HISTORY_PATH, &s) {
+                eprintln!("history append: {}", e);
             }
         }
 
