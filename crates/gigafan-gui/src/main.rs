@@ -955,7 +955,13 @@ fn main() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 680.0])
-            .with_title("GigaFan — Lüftersteuerung"),
+            .with_title("Open Fan Control")
+            .with_icon({
+                let img = image::load_from_memory(include_bytes!("../../../assets/logo.png"))
+                    .expect("logo")
+                    .to_rgba8();
+                egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
+            }),
         ..Default::default()
     };
     eframe::run_native(

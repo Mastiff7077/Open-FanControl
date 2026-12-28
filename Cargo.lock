@@ -641,6 +641,7 @@ dependencies = [
  "eframe",
  "egui",
  "h2ram",
+ "image",
 ]
 
 [[package]]

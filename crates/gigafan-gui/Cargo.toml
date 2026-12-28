@@ -9,3 +9,4 @@ license = "GPL-2.0-or-later"
 h2ram = { path = "../h2ram" }
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.29"
+image = { version = "0.25", default-features = false, features = ["png"] }

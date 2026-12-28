@@ -1,5 +1,9 @@
 # Open Fan Control
 
+<p align="center">
+  <img src="assets/logo.png" width="180" alt="Open Fan Control logo">
+</p>
+
 Linux fan control for Gigabyte AM4 boards (ITE **IT8792** + **IT8686**) with a
 curve editor, auto presets and profiles — like Smart Fan 5, but native and
 with a tinker-friendly UI.
